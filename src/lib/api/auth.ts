@@ -12,7 +12,8 @@ export type ManagedAuthProvider =
   | "workbuddy_account"
   | "codebuddy_oauth"
   | "raccoon_oauth"
-  | "claude_official";
+  | "claude_official"
+  | "stepcode_oauth";
 
 export type CodexLoginMethod = "browser" | "device_code";
 /**

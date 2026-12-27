@@ -28,6 +28,7 @@ type LoginRequest = {
   targetAccountId?: string;
   generation: number;
   loginMethod?: ManagedLoginMethod;
+  domain?: string;
 };
 
 export interface CompletedManagedLogin {
@@ -68,6 +69,7 @@ export function useManagedAuth(
   const flowGenerationRef = useRef(0);
   const activeDeviceCodeRef = useRef<string | null>(null);
   const retryTargetAccountIdRef = useRef<string | undefined>(undefined);
+  const retryDomainRef = useRef<string | undefined>(undefined);
   const flowTransitionRef = useRef<Promise<void>>(Promise.resolve());
   const onLoginCompleteRef = useRef(options?.onLoginComplete);
   onLoginCompleteRef.current = options?.onLoginComplete;
@@ -99,7 +101,8 @@ export function useManagedAuth(
         : authProvider === "xai_oauth" ||
             authProvider === "raccoon_oauth" ||
             authProvider === "codebuddy_oauth" ||
-            authProvider === "agy_oauth"
+            authProvider === "agy_oauth" ||
+            authProvider === "stepcode_oauth"
           ? 15_000
           : authProvider === "workbuddy_account"
             ? 5_000
@@ -139,7 +142,9 @@ export function useManagedAuth(
           authProvider !== "agy_oauth" &&
           authProvider !== "codebuddy_oauth" &&
           authProvider !== "raccoon_oauth" &&
-          authProvider !== "claude_official") ||
+          authProvider !== "claude_official" &&
+          authProvider !== "stepcode_oauth") ||
+
         !deviceCode
       )
         return true;
@@ -196,15 +201,25 @@ export function useManagedAuth(
   }, [cancelBackendFlow, stopPolling]);
 
   const startLoginMutation = useMutation({
-    mutationFn: ({ targetAccountId, loginMethod: method }: LoginRequest) =>
-      method
+    mutationFn: ({
+      targetAccountId,
+      loginMethod: method,
+      domain,
+    }: LoginRequest) => {
+      const effectiveDomain = domain ?? githubDomain;
+      return method
         ? authApi.authStartLogin(
             authProvider,
-            githubDomain,
+            effectiveDomain,
             targetAccountId,
             method,
           )
-        : authApi.authStartLogin(authProvider, githubDomain, targetAccountId),
+        : authApi.authStartLogin(
+            authProvider,
+            effectiveDomain,
+            targetAccountId,
+          );
+    },
     onSuccess: async (response, request) => {
       if (request.generation !== flowGenerationRef.current) {
         void cancelBackendFlow(response.device_code);
@@ -266,7 +281,7 @@ export function useManagedAuth(
           const newAccount = await authApi.authPollForAccount(
             authProvider,
             response.device_code,
-            githubDomain,
+            request.domain ?? githubDomain,
           );
           if (request.generation !== flowGenerationRef.current) return;
           if (newAccount) {
@@ -452,12 +467,13 @@ export function useManagedAuth(
   });
 
   const beginLogin = useCallback(
-    (targetAccountId?: string) => {
+    (targetAccountId?: string, domain?: string) => {
       const previousDeviceCode = activeDeviceCodeRef.current;
       activeDeviceCodeRef.current = null;
       const generation = flowGenerationRef.current + 1;
       flowGenerationRef.current = generation;
       retryTargetAccountIdRef.current = targetAccountId;
+      retryDomainRef.current = domain;
       setPollingState("idle");
       setDeviceCode(null);
       setError(null);
@@ -474,6 +490,7 @@ export function useManagedAuth(
           targetAccountId,
           generation,
           loginMethod: method,
+          domain,
         });
       });
     },
@@ -489,14 +506,14 @@ export function useManagedAuth(
   const startAuth = useCallback(() => beginLogin(), [beginLogin]);
 
   const reauthAccount = useCallback(
-    (accountId: string) => {
-      beginLogin(accountId);
+    (accountId: string, domain?: string) => {
+      beginLogin(accountId, domain);
     },
     [beginLogin],
   );
 
   const retryAuth = useCallback(
-    () => beginLogin(retryTargetAccountIdRef.current),
+    () => beginLogin(retryTargetAccountIdRef.current, retryDomainRef.current),
     [beginLogin],
   );
 
@@ -506,6 +523,7 @@ export function useManagedAuth(
     const previousDeviceCode = activeDeviceCodeRef.current;
     activeDeviceCodeRef.current = null;
     retryTargetAccountIdRef.current = undefined;
+    retryDomainRef.current = undefined;
     stopPolling();
     setPollingState("idle");
     setDeviceCode(null);
