@@ -1020,6 +1020,8 @@ pub enum StackMiss {
     CannotRoute,
     /// Antigravity：这家的协议和默认那家不同（换了默认那家之后不再发布），请求体对不上。
     WireProtocol,
+    /// Codex 统一模型名只剩官方账号来源，但「暂停使用官方登录」开着：官方请求不会发出。
+    OfficialPaused,
 }
 
 impl StackMiss {
@@ -1046,6 +1048,9 @@ impl StackMiss {
             ),
             Self::WireProtocol => format!(
                 "聚合的模型 {model} 所在供应商的协议和默认供应商不同，现在不可用，请在模型列表里重新选择 (The provider of aggregated model {model} speaks a different protocol from the default provider; pick a model from the model list again)"
+            ),
+            Self::OfficialPaused => format!(
+                "已暂停使用 Codex 官方登录，统一模型 {model} 目前只有官方账号来源，官方请求不会发出。请在模型菜单换成第三方模型、给这个统一模型名添加第三方来源，或恢复官方登录后再试 (The Codex official login is paused, so official requests are not sent; unified model {model} only has official accounts as sources right now. Pick a third-party model, add a third-party source to this unified model, or resume official login and try again)"
             ),
         }
     }
@@ -1154,6 +1159,11 @@ fn resolve_alias(
     };
     let mut candidates: Vec<StackTarget> = Vec::new();
     let mut skipped_disabled = false;
+    let mut skipped_official_paused = false;
+    // 「暂停使用官方登录」时官方请求在转发层会被拒绝，官方账号来源不能接统一模型名的分流；
+    // 跳过它们，让请求落到仍在使用的第三方来源上。
+    let official_paused = *app == AppType::Codex
+        && crate::settings::codex_proxy_without_official_login();
     for member in &alias.members {
         let Some(provider) = db.get_provider_by_id(&member.provider_id, app)? else {
             continue;
@@ -1162,6 +1172,10 @@ fn resolve_alias(
             && crate::services::provider::codex_direct::is_official(&provider)
             && crate::proxy::providers::is_codex_official_provider(&provider);
         if !official_source && !stack.is_member(&member.provider_id) {
+            continue;
+        }
+        if official_source && official_paused {
+            skipped_official_paused = true;
             continue;
         }
         if stack.is_disabled(&member.provider_id) {
@@ -1199,6 +1213,8 @@ fn resolve_alias(
     if candidates.is_empty() {
         return Ok(Resolved::Miss(if skipped_disabled {
             StackMiss::Disabled
+        } else if skipped_official_paused {
+            StackMiss::OfficialPaused
         } else {
             StackMiss::Removed
         }));

@@ -7135,6 +7135,94 @@ async fn codex_official_route_can_be_a_unified_model_source() {
     assert!(error.message.contains("不在聚合名单"));
 }
 
+/// 暂停使用官方登录时，统一模型名跳过官方账号来源，改由第三方来源接请求；只剩官方来源
+/// 的统一模型名返回明确的暂停提示，而不是把请求发给官方账号再被转发层拒绝。
+#[tokio::test]
+#[serial]
+async fn codex_paused_official_login_skips_official_alias_sources() {
+    let _home = Home::new();
+    seed_codex("", Some(&chatgpt("ws", "alice")));
+    let _fake = fake_models(vec![official_list(&[])], CodexKeychainLogin::Missing, None);
+    let official = crate::database::CODEX_OFFICIAL_PROVIDER_ID;
+    let state = state_with(AppType::Codex, &codex_official_stack_rows(), official).await;
+    enter(&state, &AppType::Codex, true).await.expect("enter");
+    set_codex_member(&state, "deepseek", true).await;
+
+    let name = "codex-astra-mix";
+    let alias_id =
+        crate::mode::stack::encode(&AppType::Codex, crate::mode::stack::ALIAS_KEY, name, false);
+    let official_only = "codex-official-only";
+    let official_only_id = crate::mode::stack::encode(
+        &AppType::Codex,
+        crate::mode::stack::ALIAS_KEY,
+        official_only,
+        false,
+    );
+    set_stack_model_aliases(
+        &state,
+        &AppType::Codex,
+        vec![
+            ModelAlias {
+                name: name.to_string(),
+                members: vec![
+                    ModelAliasMember {
+                        provider_id: official.to_string(),
+                        model: "gpt-6-sol".to_string(),
+                    },
+                    ModelAliasMember {
+                        provider_id: "deepseek".to_string(),
+                        model: "deepseek-v4-pro".to_string(),
+                    },
+                ],
+            },
+            ModelAlias {
+                name: official_only.to_string(),
+                members: vec![ModelAliasMember {
+                    provider_id: official.to_string(),
+                    model: "gpt-6-sol".to_string(),
+                }],
+            },
+        ],
+    )
+    .await
+    .expect("save aliases");
+
+    let mut settings = crate::settings::get_settings();
+    settings.codex_proxy_without_official_login = true;
+    crate::settings::update_settings(settings).expect("pause official login");
+
+    for _ in 0..4 {
+        match crate::mode::stack::resolve(
+            &state.db,
+            &DeviceStore::for_device(),
+            &AppType::Codex,
+            &alias_id,
+        )
+        .unwrap()
+        {
+            crate::mode::stack::Resolved::Hit(target) => {
+                assert_eq!(target.provider.id, "deepseek");
+                assert_eq!(target.upstream_model, "deepseek-v4-pro");
+                assert_eq!(target.original_model, alias_id);
+            }
+            other => panic!("expected a hit, got {other:?}"),
+        }
+    }
+    match crate::mode::stack::resolve(
+        &state.db,
+        &DeviceStore::for_device(),
+        &AppType::Codex,
+        &official_only_id,
+    )
+    .unwrap()
+    {
+        crate::mode::stack::Resolved::Miss(crate::mode::stack::StackMiss::OfficialPaused) => {}
+        other => panic!("expected OfficialPaused, got {other:?}"),
+    }
+    let message = crate::mode::stack::StackMiss::OfficialPaused.message(&official_only_id);
+    assert!(message.contains("已暂停使用 Codex 官方登录"), "{message}");
+}
+
 /// 聚合的统一模型名可以把「不是默认路由」的 ChatGPT 订阅号（绑定了 `codex_oauth` 托管账号
 /// 的官方卡）和第三方渠道混在一起轮流分流：候选、保存校验、目录和解析都要认它。
 #[tokio::test]
